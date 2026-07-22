@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this repository, please cite it using the metadata below."
+type: software
+title: "Hardness-Aware Robustness of LLM-Text Detection Under Iterative Paraphrasing"
+authors:
+  - family-names: Rahman
+    given-names: Mohammad Arifur
+repository-code: "https://github.com/razon1494/Analysis-of-Human-vs.-LLM-Generated-Text"
+url: "https://ari-fur.com/"
+license: MIT
+version: 0.1.0
+date-released: 2026-07-21
+keywords:
+  - LLM-text detection
+  - natural language processing
+  - robustness
+  - iterative paraphrasing
+  - trustworthy AI
+preferred-citation:
+  type: article
+  title: "Aggregate Metrics Hide Hard-Sample Collapse in LLM-Text Detection Under Iterative Paraphrasing"
+  authors:
+    - family-names: Rahman
+      given-names: Mohammad Arifur
+  year: 2026

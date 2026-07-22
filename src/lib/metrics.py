@@ -5,8 +5,8 @@ Includes:
   - paired-bootstrap CI on metric DIFFERENCES (the proper way to
     report degradation Δ = metric(P_k) − metric(P_0))
   - independent bootstrap CI for stand-alone metrics
-  - Area Under the Robustness Curve (AURC) summarising total
-    degradation across paraphrase stages as a single scalar
+  - normalized paraphrase-robustness area (PRA) summarising total
+    performance across paraphrase stages as a single scalar
   - per-bucket evaluation helper
 
 References
@@ -64,10 +64,21 @@ def expected_calibration_error(
     y_prob: np.ndarray,
     n_bins: int = 10,
 ) -> float:
-    """ECE: weighted average gap between mean predicted probability and observed accuracy
-    in each confidence bin. Standard binary-classification definition."""
+    """Binary classwise ECE for the positive-class probability.
+
+    Within each probability bin, compare the mean predicted probability of
+    the positive class with the observed positive-class frequency. Comparing
+    positive-class probability with *classification accuracy* mixes two
+    different quantities and can substantially overstate calibration error.
+    """
     y_true = np.asarray(y_true).astype(int)
     y_prob = np.asarray(y_prob).astype(float)
+    if y_true.shape != y_prob.shape:
+        raise ValueError("y_true and y_prob must have the same shape")
+    if n_bins < 1:
+        raise ValueError("n_bins must be at least 1")
+    if np.any(~np.isfinite(y_prob)) or np.any((y_prob < 0.0) | (y_prob > 1.0)):
+        raise ValueError("y_prob must contain finite probabilities in [0, 1]")
     n = len(y_true)
     if n == 0:
         return float("nan")
@@ -78,9 +89,9 @@ def expected_calibration_error(
         mask = bin_ids == b
         if mask.sum() == 0:
             continue
-        bin_conf = y_prob[mask].mean()
-        bin_acc = (y_true[mask] == (y_prob[mask] >= 0.5).astype(int)).mean()
-        ece += (mask.sum() / n) * abs(bin_conf - bin_acc)
+        mean_probability = y_prob[mask].mean()
+        observed_frequency = y_true[mask].mean()
+        ece += (mask.sum() / n) * abs(mean_probability - observed_frequency)
     return float(ece)
 
 
@@ -201,17 +212,17 @@ METRIC_FUNCS = {
 }
 
 
-# ── AURC: area under the degradation curve ───────────────────────────────────
+# ── PRA: normalized paraphrase-robustness area ───────────────────────────────
 
 
-def area_under_robustness_curve(
+def paraphrase_robustness_area(
     stage_values: list[float],
     stage_x: list[float] | None = None,
 ) -> float:
     """
-    AURC = trapezoidal area under metric vs paraphrase-stage curve, normalised
-    so AURC=1 means metric stayed at 1.0 through all stages (perfect robustness)
-    and AURC=0 means metric was 0 throughout.
+    PRA is the trapezoidal area under metric vs. paraphrase stage, normalized
+    by the stage span. PRA=1 means the metric stayed at 1.0 through all stages;
+    PRA=0 means it stayed at 0.
 
     If stage_x is None, uses [0, 1, 2, ...] (equally spaced).
     """
@@ -228,6 +239,19 @@ def area_under_robustness_curve(
         return float(arr.mean())
     area = np.trapezoid(arr, x)
     return float(area / span)
+
+
+def area_under_robustness_curve(
+    stage_values: list[float],
+    stage_x: list[float] | None = None,
+) -> float:
+    """Backward-compatible alias for :func:`paraphrase_robustness_area`.
+
+    New writing and code should use ``paraphrase_robustness_area``. The older
+    AURC name is overloaded in selective-prediction research, where it often
+    means area under the risk-coverage curve.
+    """
+    return paraphrase_robustness_area(stage_values, stage_x)
 
 
 def relative_degradation_slope(

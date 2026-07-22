@@ -5,9 +5,9 @@ The naive "margin from the evaluated detector" definition is circular —
 samples near a decision boundary moving across that boundary under
 perturbation is mathematically expected, not a property of the data.
 
-A reviewer-proof claim needs to show that the same "Hard" samples
-collapse even when Hardness is defined by something the evaluated
-detector cannot see. We provide several:
+A methodologically stronger analysis should test whether the same "Hard"
+samples degrade when hardness is defined by information independent of the
+evaluated detector. We provide several definitions:
 
   - margin           : 1 − 2·|p(LLM|x) − 0.5| from the evaluated detector
                        (CIRCULAR; included for reproducing prior work)
@@ -201,10 +201,9 @@ def hardness_cross_detector(
 ) -> HardnessAssignment:
     """
     Compute hardness using probabilities from a DIFFERENT detector than the
-    one being evaluated. Defeats the circularity attack — if a sample is
-    Hard *according to detector B* but the question is "does detector A
-    catastrophically fail on Hard samples?", there is no boundary-tautology
-    argument.
+    one being evaluated. This reduces circularity: if a sample is Hard
+    *according to detector B* while detector A is being evaluated, its
+    assignment does not follow directly from detector A's boundary.
 
     Pass probabilities from the OTHER detector (e.g., char detector's
     P(LLM|x) when evaluating the word detector).

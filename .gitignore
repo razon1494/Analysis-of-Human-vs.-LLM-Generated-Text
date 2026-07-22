@@ -1,5 +1,7 @@
 # Python
 __pycache__/
+.pytest_cache/
+.coverage
 *.py[cod]
 *.pyo
 *.pyd
@@ -10,6 +12,7 @@ build/
 
 # Virtual environments
 .venv/
+.venv-*/
 venv/
 ENV/
 env/
@@ -33,6 +36,3 @@ data/raw_llm/
 # Optional: if you want results not tracked
 # results/
 # figures/
-
-# Local virtual environment (non-standard name)
-.venv312/

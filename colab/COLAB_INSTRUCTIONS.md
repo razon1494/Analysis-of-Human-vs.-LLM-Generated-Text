@@ -106,4 +106,4 @@ The single most important question — *does the hardness collapse persist under
 
 to:
 
-> "Detection robustness fails *catastrophically and selectively* on a hardness-stratified subset, across detector families, even when hardness is defined independently of the evaluated detector." (mechanistic, methodological, publishable)
+> "Detection robustness can fail selectively on a hardness-stratified subset, and the magnitude of that failure differs across detector families even when hardness is defined independently of the evaluated detector."

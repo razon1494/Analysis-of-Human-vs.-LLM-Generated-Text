@@ -55,54 +55,47 @@
 
 % =============================================================================
 \begin{abstract}
-Detectors for LLM-generated text routinely report high accuracy on
-held-out benchmarks, but those aggregate scores can hide brittle behavior
-on the hardest examples. We examine this failure on a balanced
-1{,}000-paragraph human-vs-Llama-3.1-8B benchmark, stratifying $F_1$ by
-example hardness (Flesch-Kincaid grade) \emph{before} any paraphrasing
-and tracking per-bucket trajectories across two iterative paraphrase
-rounds. Under simplified paraphrasing, a character-$n$-gram TF-IDF
-detector loses $\Delta F_1 = -0.587$ in the Hard tertile
-(0.923\,$\to$\,0.336) while RoBERTa-base loses only $-0.080$,
-demonstrating that the collapse is detector-family-specific. The pattern
-reproduces across three structurally distinct paraphrasers
-(Llama-3.1-8B, Mistral-7B, NLLB-200 back-translation), ruling out a
-single-model confound. The failure is entirely asymmetric. All 16
-char-TF-IDF flip cases are LLM texts misclassified as human (73\% of LLM
-Hard examples), while zero human Hard texts are misclassified in the
-opposite direction. Exact linear SHAP attribution reveals that simplified
-paraphrasing erases 87\% of the detector's primary features, replacing
-formal academic character $n$-grams with short, generic substitutes that
-carry no discriminative signal. SBERT embedding analysis indicates that
-the discriminative signal between human and LLM texts is not erased by
-paraphrasing but rather obscured from surface-feature detectors: semantic
-cosine-distance diminishes by only 21\%, yet char-TF-IDF $F_1$ drops by
-64\%, confirming that the collapse is a failure of surface encoding rather
-than semantic ambiguity. We argue that hardness-stratified evaluation,
-paraphraser diversity, and flip-level attribution should be standard
-practice for detection robustness studies.
+Detectors for LLM-generated text routinely report high accuracy on held-out benchmarks, but those aggregate scores can hide brittle behavior on difficult subsets. We examine this
+failure on a class-balanced 1{,}000-paragraph human-vs.-Llama-3.1-8B
+corpus, stratifying $F_1$ on a fixed 100-paragraph test set by a
+pre-paraphrase text-complexity proxy (Flesch--Kincaid grade)
+\emph{before} any paraphrasing and tracking per-bucket trajectories across
+two iterative paraphrase rounds. Under simplified paraphrasing, a
+character-$n$-gram TF-IDF detector loses
+$\Delta F_1 = -0.587$ in the Hard tertile (0.923\,$\to$\,0.336) while
+RoBERTa-base loses only $-0.080$, which shows the collapse is
+detector-family-specific. The pattern reproduces across three structurally
+distinct paraphrasers (Llama-3.1-8B, Mistral-7B, NLLB-200 back-translation),
+ruling out an artifact of a single paraphraser. The observed Hard-bucket
+failure is asymmetric: all 16 char-TF-IDF flip cases are LLM texts misclassified as human
+(73\% of LLM Hard examples), while zero human Hard texts are
+misclassified in the opposite direction. Exact linear SHAP attribution reveals that simplified paraphrasing erases 87\% of the detector's primary features, replacing formal academic character $n$-grams with short, generic substitutes that provide weaker discrimination. SBERT centroid distance diminishes by only 21\%, while char-TF-IDF $F_1$ drops by 64\%; this contrast is consistent with a surface-encoding failure rather than complete loss of class-separating information. We argue that
+hardness-stratified evaluation, paraphraser diversity, and flip-level
+attribution should be standard practice for detection robustness studies.
 \end{abstract}
 
 % =============================================================================
 \section{Introduction}
 
-Detectors for LLM-generated text are deployed in academic-integrity,
+Detectors for LLM-generated text are used in academic-integrity,
 plagiarism, and content-moderation pipelines.
-Public benchmarks report high accuracy—95\%+ is routine for fine-tuned
-classifiers on in-distribution data—but practitioners observe sharp
-degradation once text is paraphrased, even
-mildly~\citep{krishna2023paraphrasing,sadasivan2023can}.
+On in-distribution data, fine-tuned classifiers reportedly achieve accuracies above 95\% on public benchmarks. Practitioners observe that this performance degrades substantially once the text is paraphrased, even under mild rewrites~\citep{krishna2023paraphrasing,sadasivan2023can}.
+In the closest study to ours, \citet{shahriar2025erosion} examine
+human- versus LLM-origin scientific ideas across five cascading paraphrase
+stages. They report an average 25.4\% decline in detection performance and
+find the largest degradation under simplified, non-expert rewriting. We
+take that aggregate finding as a starting point and ask where the failures
+concentrate, whether they differ across detector and paraphraser families,
+and which feature changes accompany individual prediction flips.
 Two questions about this degradation remain under-studied:
 
 \begin{enumerate}
-\item Does degradation hit all examples equally, or is it concentrated on a
-predictable subset?
-\item Is it a property of a specific paraphraser/detector pair, or a more
-general phenomenon that survives changes of paraphraser family?
+\item Does degradation affect all examples equally, or is it concentrated on a predictable subset?
+\item Is it a property of a specific paraphraser/detector pair, or a more general phenomenon that survives changes in paraphraser family?
 \end{enumerate}
 
 This paper takes both questions seriously. We use a hardness-aware evaluation
-framework: every test example is assigned an Easy/Medium/Hard tertile
+framework: every test example is categorized into an Easy, Medium, or Hard tertile
 \emph{before} the detector ever sees a paraphrase, using
 text-only signals (readability, type-token ratio, length).
 We then track per-bucket $F_1$ across iterative paraphrase rounds
@@ -115,49 +108,56 @@ non-expert style).
 \paragraph{Contributions.}
 \begin{enumerate}
 \item A \textbf{hardness-aware robustness curve}
-(\S\ref{sec:hardness}) localising the collapse to the Hard tertile —
-Easy and Medium examples are largely unaffected.
+(\S\ref{sec:hardness}): localizing the collapse to the Hard tertile,
+with Easy and Medium examples largely unaffected.
 \item A \textbf{detector-family asymmetry}
 (\S\ref{sec:detector_family}): char-TF-IDF collapses, word-TF-IDF degrades
 modestly, RoBERTa-base barely moves.
 \item A \textbf{paraphraser-diversity ablation}
-(\S\ref{sec:paraphraser_diversity}) reproducing the collapse under Mistral-7B
+(\S\ref{sec:paraphraser_diversity}): reproducing the collapse under Mistral-7B
 and NLLB-200 back-translation.
-\item A \textbf{mechanistic flip analysis} (\S\ref{sec:mechanism}) tracing
-the collapse to surface-feature erosion (13\% feature survival,
-formal $\to$ generic $n$-grams, vocabulary homogenisation) and showing all
-flips are pure recall loss.
+\item A \textbf{mechanistic flip analysis} (\S\ref{sec:mechanism}):
+identifying surface-feature erosion as the driver of the collapse
+(13\% feature survival, formal $\to$ generic $n$-grams, vocabulary
+homogenization) and showing all flips are pure recall loss.
 \end{enumerate}
-
-A secondary contribution (\S\ref{sec:calibration}) is that
-\textbf{calibration} of TF-IDF detectors does not survive distribution
-shift: a temperature fit on the validation set lowers ECE at P0 but
-\emph{increases} it at P2-simplified by ${\sim}0.12$, while RoBERTa's
-miscalibration is large but stable across stages.
 
 % =============================================================================
 \section{Related Work}
 
 \paragraph{LLM-text detection.}
-Early detectors used surface statistics
-(GLTR~\citep{gehrmann2019gltr}, log-perplexity); contemporary
-systems either fine-tune large transformer encoders
-(e.g.\ RoBERTa with synthetic LLM data~\citep{guo2023gpt}),
-use zero-shot perturbation methods
-(DetectGPT~\citep{mitchell2023detectgpt}),
-or watermark-based detection~\citep{kirchenbauer2023watermark}.
-TF-IDF $+$ logistic regression remains a competitive shallow baseline and is
-the most commonly deployed system in production-style settings.
+Early approaches to detecting LLM-generated text were based on surface
+statistics such as Giant Language model Test Room
+(GLTR~\citep{gehrmann2019gltr}) and log-perplexity.
+Subsequent systems take one of three directions: fine-tuning large
+transformer encoders on synthetic LLM data~\citep{guo2023gpt}, applying
+zero-shot perturbation scoring (DetectGPT~\citep{mitchell2023detectgpt}),
+or watermark-based detection~\citep{kirchenbauer2023watermark}. TF-IDF
+combined with logistic regression remains a competitive shallow baseline that is frequently implemented in production environments.
 
 \paragraph{Paraphrasing as attack.}
 \citet{krishna2023paraphrasing} introduce DIPPER, a dedicated paraphrase
-attacker that breaks GPT-2 watermarking and substantially reduces detector
+attacker that breaks GPT-2 watermarking and significantly reduces detector
 accuracy. \citet{sadasivan2023can} argue, on theoretical and empirical
-grounds, that reliable LLM-text detection may be unattainable in the limit
-of paraphrasing. Most empirical work reports degradation as an aggregate
-$F_1$ or accuracy drop.
+studies, that reliable LLM-text detection may be unattainable in the limit of paraphrasing. Most empirical work reports degradation as a decline in accuracy or aggregate $F_1$.
 
-\paragraph{Hardness-stratified evaluation.}
+\paragraph{Iterative paraphrasing and scientific-idea attribution.}
+\citet{shahriar2025erosion} distinguish human- from LLM-origin scientific
+ideas after summarization and five iterative paraphrase stages. Their
+large-scale study uses research problems and proposed solutions from 846
+computer-science papers, six generative LLMs, and multiple neural and
+embedding-based classifiers. It establishes signature erosion as a
+progressive phenomenon, identifies simplified paraphrasing as especially
+damaging, and shows that conditioning on the research problem can improve
+attribution. Our setting is narrower in domain and scale: paragraph-level
+authorship detection on Wikipedia-style text with two paraphrase rounds.
+Our contribution is complementary rather than a direct replication: we
+localize degradation with detector-independent, pre-paraphrase strata,
+compare surface and contextual detector families, vary the paraphraser
+family, and connect prediction flips to feature survival and vocabulary
+homogenization.
+
+\paragraph{Stratified evaluation.}
 Stratified reporting is standard in machine reading
 comprehension~\citep{rajpurkar2018know} and computer vision robustness
 benchmarks~\citep{taori2020measuring}, but rare in LLM-text
@@ -169,13 +169,20 @@ detection. We argue this is the missing layer of analysis: it pins down
 \label{sec:setup}
 
 \subsection{Data}
-We use 1{,}000 short paragraphs (100--200 words):
-500 human-written (extracted from Wikipedia featured-article paragraphs)
-and 500 generated by Llama-3.1-8B-Instruct.
-A fixed 80/10/10 split gives 800 train / 100 val / 100 test paragraphs,
-balanced by class within each split.
-This benchmark deliberately keeps the test set small so we can run multiple
-paraphrasers exhaustively; we report 95\% CIs throughout.
+We construct a class-balanced corpus of 1{,}000 short paragraphs
+(100--200 words): 500 human-written paragraphs sampled from English
+Wikipedia and 500 generated by Llama-3.1-8B-Instruct. To align the topic
+inventory across classes, the LLM generation prompts use Wikipedia article
+titles drawn from the human collection and request neutral, single-paragraph
+encyclopedic explanations. The resulting corpus is balanced overall; the
+fixed example-level 80/10/10 split (seed 42) contains 406/394 human/LLM
+examples in training, 56/44 in validation, and 38/62 in test. Only the 100
+test examples are paraphrased. The small fixed test set enables exhaustive
+runs across paraphrasers but limits precision, especially within tertiles.
+Because splitting is not grouped by article title or generation topic,
+related topics can occur across partitions; we treat this possible
+topic-level dependence as a limitation rather than evidence of
+topic-independent generalization.
 
 \subsection{Paraphrasing tracks}
 Each test paragraph is paraphrased twice in sequence, producing P1 (one
@@ -204,24 +211,23 @@ en\,$\to$\,fra\,$\to$\,en back-translation, which uses no LLM at all.
 \item \textbf{word\_tfidf\_lr}: TF-IDF over word 1--2 grams ($\leq$50K features,
 $min\_df=2$) + $\ell_2$ logistic regression.
 \item \textbf{char\_tfidf\_lr}: TF-IDF over character 3--5 grams (\texttt{char\_wb}
-analyzer, $\leq$100K features, sublinear TF) + LR.
+analyzer, $\leq$100K features, sublinear TF) + logistic regression (LR).
 \item \textbf{roberta\_base}: \texttt{roberta-base} fine-tuned for 3 epochs,
 batch size 16, lr=$2\!\times\!10^{-5}$, warmup ratio 0.1.
-We run 3 seeds (42, 123, 456) and report mean $\pm$ 95\% CI.
+We run 3 seeds (0, 1, 42) and report mean $\pm$ standard deviation.
 \end{itemize}
 
 \subsection{Hardness definitions}
 \paragraph{Why text-only hardness?}
-Defining hardness via detector uncertainty (e.g., decision-boundary margin)
-is tautological — examples near a decision boundary crossing it under
-perturbation is mathematically expected, not a property of the data. A
-reviewer-proof claim requires hardness signals the evaluated detector
-cannot directly exploit. We therefore use three intrinsic text properties
+Defining hardness using detector uncertainty (e.g., decision-boundary margin)
+is tautological because examples near a decision boundary
+are mathematically expected to cross it under perturbation. To avoid circularity, hardness must be defined using signals
+that are independent of the evaluated detector. We therefore use three intrinsic text properties
 (readability, type-token ratio, length) and one external-model probability
 (GPT-2 perplexity). Readability is our primary signal because Flesch-Kincaid
-grade level tracks syntactic complexity and vocabulary depth — both targets
-of the simplified-paraphrase prompt — while remaining invisible to a TF-IDF
-detector at the feature level.
+grade level~\citep{kincaid1975derivation} tracks syntactic complexity and
+vocabulary depth (both targets of the simplified-paraphrase prompt) while
+remaining invisible to a TF-IDF detector at the feature level.
 
 We define example hardness on the \emph{P0 (original) text only}, before any
 paraphrasing or scoring, to avoid circularity. We use four definitions, all
@@ -231,15 +237,20 @@ independent of the evaluated detector:
 \item \textbf{readability\_fk}: Flesch-Kincaid grade level (primary).
 \item \textbf{ttr}: type-token ratio.
 \item \textbf{length}: character count.
-\item \textbf{perplexity\_gpt2}: per-text GPT-2 perplexity. We sort by
-$\mathrm{PPL}$ and place the lowest tertile in the Hard bucket — these are
-the texts a public, small LM rates as most LM-typical, i.e.\ the texts a
-TF-IDF detector ought to be most confident on. They are also predominantly
-LLM (median PPL: 11.8 LLM vs.\ 34.0 Human).
+\item \textbf{perplexity\_gpt2}: per-text GPT-2 perplexity (PPL).
+We sort by $\mathrm{PPL}$ and place the lowest tertile in the Hard
+bucket: these are the texts a public, small language model (LM) rates
+as most LM-typical. They are also predominantly LLM (median PPL: 11.8
+for LLM vs.\ 34.0 for human examples).
 \end{itemize}
 
-Each definition partitions the 100 test examples into Easy/Medium/Hard
-tertiles ($n \approx 33$ each). Bucket assignments are weakly correlated
+The labels Easy, Medium, and Hard denote ordered stress strata under each
+proxy; they are not defined post hoc from the evaluated detector's errors.
+In particular, a high Flesch--Kincaid grade is a text-complexity proxy, not
+a universal definition of intrinsic detection difficulty.
+
+Each definition independently partitions the 100 test examples into
+Easy, Medium, and Hard tertiles ($n \approx 33$ each). Bucket assignments are weakly correlated
 across the four signals (pairwise Kendall $\tau$ in $[-0.47, 0.19]$;
 Fig.~\ref{fig:concordance}), meaning different examples end up in each
 definition's Hard bucket. Nevertheless, the \emph{Hard-bucket $F_1$ collapse
@@ -251,55 +262,66 @@ has the clearest linguistic interpretation and is stable across runs.
 
 \subsection{Evaluation protocol}
 For each (detector, paraphraser, track, round) combination, we report
-$F_1$ at the 0.5 threshold, AUROC, AURC (area under the round-by-round
-$F_1$ trajectory, Sec.~\ref{sec:robustness}), and ECE.
-95\% CIs are paired-bootstrap intervals over 2{,}000 resamples;
-multi-seed CIs are reported across $\{42, 123, 456\}$.
+$F_1$ at the 0.5 threshold and Area Under the Receiver Operating
+Characteristic curve (AUROC). For the shallow detectors, paired bootstrap
+intervals over 2{,}000 resamples quantify within-test changes between
+stages. Separately, 20 stratified train/validation resplits of the fixed
+900-example non-test pool quantify training-set sensitivity while retaining
+the same 100 test examples. RoBERTa is evaluated with three fine-tuning
+seeds (0, 1, and 42). We report these sources of variation separately and
+do not interpret across-seed percentiles as population-level confidence
+intervals.
 
 % =============================================================================
 \section{Aggregate Robustness}
 \label{sec:robustness}
 
-We define the \textbf{Area Under the Robustness Curve} (AURC)
-\citep[adapted from][]{taori2020measuring} as the mean $F_1$ across rounds
-$\{$P0, P1, P2$\}$; a perfectly robust detector has AURC equal to its P0
-$F_1$. Table~\ref{tab:aurc} reports standard- and simplified-track AURCs.
+We summarize each three-stage trajectory with a \textbf{normalized
+paraphrase-robustness area} (PRA). For equally spaced stages,
+\[
+\mathrm{PRA}=\frac{F_1(\mathrm{P0})+2F_1(\mathrm{P1})+F_1(\mathrm{P2})}{4},
+\]
+the trapezoidal area under the stage-wise $F_1$ curve divided by its stage
+span. We use PRA rather than the overloaded abbreviation AURC, which often
+denotes area under the risk--coverage curve. A detector maintaining
+$F_1=1$ across all stages has PRA 1. Table~\ref{tab:pra} reports PRA for
+the standard and simplified tracks.
 
 \begin{table}[htbp]
 \centering
 \small
 \begin{tabular}{lcc}
 \toprule
-\textbf{Detector} & \textbf{AURC (standard)} & \textbf{AURC (simplified)} \\
+\textbf{Detector} & \textbf{PRA (standard)} & \textbf{PRA (simplified)} \\
 \midrule
 char\_tfidf\_lr & 0.874 $\pm$ 0.009 & \textbf{0.649} $\pm$ 0.009 \\
-word\_tfidf\_lr & 0.821 $\pm$ 0.011 & \textbf{0.756} $\pm$ 0.011 \\
-roberta\_base & 0.849 [0.802, 0.893] & 0.908 [0.867, 0.950] \\
+word\_tfidf\_lr & 0.829 $\pm$ 0.010 & \textbf{0.756} $\pm$ 0.011 \\
+roberta\_base & 0.896 $\pm$ 0.029 & 0.933 $\pm$ 0.030 \\
 \bottomrule
 \end{tabular}
-\caption{AURC (mean $F_1$ across P0/P1/P2) by detector and paraphrase style.
-Bold = simplified track is substantially worse than standard track.
-RoBERTa's standard vs simplified AURCs overlap within their 95\% CIs and we
-read the apparent ordering as 3-seed sampling noise rather than a real
-effect.
-TF-IDF rows: paired-bootstrap 95\% CIs over 20 resamples (LR is deterministic
-given a seed). RoBERTa rows: mean $\pm$ 95\% paired-bootstrap CI across 3
-random seeds.}
-\label{tab:aurc}
+\caption{Normalized paraphrase-robustness area (PRA) by detector and
+paraphrase style. Values are mean $\pm$ standard deviation across 20
+stratified train/validation resplits for TF-IDF and three fine-tuning seeds
+for RoBERTa, always evaluated on the same fixed test set. Simplification
+reduces PRA substantially for TF-IDF, especially character $n$-grams.
+With only three RoBERTa seeds, we do not interpret the apparent ordering of
+its two tracks.}
+\label{tab:pra}
 \end{table}
 
 Figure~\ref{fig:fig12_three_detector} shows the round-by-round trajectory for
-all three detectors. The simplified track collapses char-TF-IDF aggressively
-between P0 and P1 and again between P1 and P2; the standard track is nearly
-flat for all detectors. \emph{The simplification prompt drives most of the
-degradation—not the act of paraphrasing itself.}
+all three detectors. The largest char-TF-IDF loss occurs between P0 and P1
+under simplified rewriting; the second round produces a smaller additional
+decline. Standard paraphrasing also degrades the TF-IDF detectors, but less
+severely. Thus, simplification accounts for substantially more deterioration
+than meaning-preserving standard paraphrasing in this benchmark.
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=0.82\linewidth]{fig12_three_detector_robustness.png}
-\caption{$F_1$ across paraphrase rounds, by detector. The simplified track
-collapses char-TF-IDF aggressively; the standard track is essentially flat.
-RoBERTa is robust on both.}
+\caption{$F_1$ across paraphrase rounds, by detector. Simplified rewriting
+causes the largest char-TF-IDF decline; standard paraphrasing causes a more
+moderate decline. RoBERTa remains comparatively stable on both tracks.}
 \label{fig:fig12_three_detector}
 \end{figure}
 
@@ -307,7 +329,7 @@ RoBERTa is robust on both.}
 \section{Hardness-Aware Analysis}
 \label{sec:hardness}
 
-The headline numbers in Table~\ref{tab:aurc} hide significant heterogeneity.
+The aggregate numbers in Table~\ref{tab:pra} hide significant heterogeneity.
 We now stratify $F_1$ by hardness tertile (readability\_fk on P0 text), and
 plot the per-bucket trajectory in Fig.~\ref{fig:fig13_universal}.
 
@@ -326,37 +348,40 @@ dominant effect:
 \begin{itemize}
 \item \textbf{char\_tfidf\_lr}: 0.923 [0.909, 0.930] at P0
        $\to$ 0.336 [0.308, 0.370] at P2.
-       This is a \textbf{0.587 drop in $F_1$}, well outside any reasonable CI.
+       This is a \textbf{0.587 drop in $F_1$}, consistent across all 20
+       train/validation resplits.
 \item \textbf{word\_tfidf\_lr}: 0.882 [0.857, 0.905] at P0
        $\to$ 0.681 [0.626, 0.714] at P2.
-       A 0.201 drop—real but smaller.
+       A 0.201 drop, consistently smaller than the character-model drop.
 \item \textbf{roberta\_base}: 1.000 at P0
-       $\to$ 0.920 [0.865, 0.995] at P2.
-       Only a 0.080 drop — an order of magnitude smaller than char-TF-IDF's
-       0.587, and small enough that a single mis-predicted example in a 34-example
-       bucket accounts for the entire gap.
+       $\to$ 0.920 at P2 (three-seed range 0.863--1.000).
+       The mean drop is 0.080, much smaller than char-TF-IDF's 0.587;
+       however, the 34-example bucket and three neural seeds warrant caution.
 \end{itemize}
 
-The Easy and Medium tertiles drop by far less (Fig.~\ref{fig:fig13_universal}).
-This is the central empirical claim of the paper: \textbf{simplified paraphrasing
-attacks the Hard tail of the test distribution, and surface-feature detectors are
-disproportionately exposed.}
+Bracketed values for TF-IDF above are the 2.5th and 97.5th percentiles
+across 20 training resplits on the same fixed test set. They quantify
+training-set sensitivity, not uncertainty from drawing a new test corpus.
+
+The Easy and Medium tertiles drop by less (Fig.~\ref{fig:fig13_universal}).
+This is the central empirical claim of the paper: \textbf{the largest
+simplified-paraphrasing degradation occurs in the pre-defined Hard stratum,
+and surface-feature detectors are disproportionately exposed.}
 
 \paragraph{Hardness concordance.}
-A reader might worry that ``Hard'' is whatever a particular detector finds
-hard. We rule this out: hardness is defined from P0 text alone, before the
+Readers may be concerned that the term "hard" refers to whatever a specific detector deems to be difficult. We rule this out: hardness is defined from P0 text alone, before the
 detector sees a paraphrase. Although the three text-only definitions place
 different examples into their Hard buckets (Kendall $\tau$ between $-0.28$ and
 $0.13$; Fig.~\ref{fig:concordance}), the Hard-bucket $F_1$ collapse appears
-in all three — the detector degrades on whichever subset each definition
+in all three: the detector degrades on whichever subset each definition
 flags as Hard (multi-seed grid, Fig.~\ref{fig:fig09_multiseed}).
 
 \paragraph{Robustness to the choice of hardness signal: GPT-2 perplexity.}
-Because the three text-only signals are all surface lexical/syntactic
-features, a reviewer can reasonably ask whether the collapse is just an
-artifact of \emph{lexical formality}. We test this with a fourth, structurally
-different hardness signal: per-text perplexity under GPT-2-base. The
-``Hard'' bucket here is the low-perplexity tertile — the texts a public LM
+To confirm that the collapse is not limited to lexical or syntactic
+formality measures, we introduce a fourth hardness signal that is
+structurally distinct from the first three: per-text perplexity
+under GPT-2-base. The
+``Hard'' bucket here is the low-perplexity tertile, the texts a public LM
 considers LM-typical (median 11.8 vs.\ 34.0 for the rest of the test set).
 This selects a largely different 34 examples (Kendall $\tau$ vs.\
 \texttt{readability\_fk} is $0.13$, p\,$=\,0.13$), yet the collapse
@@ -394,18 +419,17 @@ the two bucket assignments).}
 \begin{subfigure}[t]{0.38\linewidth}
   \centering
   \includegraphics[width=\linewidth]{fig03_hardness_concordance_heatmap.png}
-  \caption{Bucket-assignment concordance (Kendall $\tau$) across the three
-  text-only definitions (perplexity hardness, added separately, is also
-  weakly correlated: $|\tau|\!\le\!0.19$ vs.\ readability/TTR; $\tau\!=\!-0.47$
-  vs.\ length, by construction). Bucket assignments diverge, yet the
-  collapse reproduces under all four.}
+  \caption{Kendall $\tau$ among the three text-only strata. GPT-2
+  perplexity, evaluated separately, is also weakly correlated with
+  readability and TTR.}
   \label{fig:concordance}
 \end{subfigure}
 \hfill
 \begin{subfigure}[t]{0.58\linewidth}
   \centering
   \includegraphics[width=\linewidth]{fig09_multiseed_hardness_grid.png}
-  \caption{Multi-seed Hard-tertile $F_1$ (3 seeds, 95\% CI). Collapse
+  \caption{Hard-tertile $F_1$ across 20 stratified train/validation
+  resplits. Collapse
   reproduces under each text-only hardness definition
   (readability\_fk, ttr, length).}
   \label{fig:fig09_multiseed}
@@ -418,10 +442,10 @@ the two bucket assignments).}
 \section{Detector-Family Asymmetry}
 \label{sec:detector_family}
 
-The three detector families exhibit qualitatively different collapse profiles.
+The three detector families demonstrate qualitatively different collapse profiles.
 Table~\ref{tab:detector_family} summarises Hard-tertile $F_1$ at the
-endpoints. RoBERTa is essentially robust; char-TF-IDF collapses
-catastrophically; word-TF-IDF is in between.
+endpoints. RoBERTa changes comparatively little; char-TF-IDF collapses
+sharply; word-TF-IDF is in between.
 
 \begin{table}[htbp]
 \centering
@@ -447,32 +471,26 @@ preserves \emph{meaning} (so transformer embeddings are stable) but
 destroys \emph{surface form} (so character and word $n$-grams are not).
 Section~\ref{sec:mechanism} provides direct evidence for this.
 
-\paragraph{Is RoBERTa's robustness real or an artifact?}
-A reasonable concern is whether RoBERTa's near-perfect Hard-bucket $F_1$
-reflects overfitting, topic leakage, or dataset simplicity rather than
-genuine robustness. Three observations argue against this. \textbf{(i)}
-Train and test paragraphs are drawn from disjoint Wikipedia articles with no
-topic-matching at the generator stage; class balance is enforced at split
-time. \textbf{(ii)} Hard-bucket RoBERTa $F_1$ is stable across three
-independent fine-tuning seeds ($1.000 \to 0.920$ at P2-simplified, CI
-$[0.865, 0.995]$), inconsistent with seed-sensitive overfitting.
-\textbf{(iii)} An independent SBERT embedding analysis
-(\S\ref{sec:embedding_projection}) shows Human/LLM cosine-separability
-erodes only 21\% across the same paraphrase rounds where char-TF-IDF $F_1$
-erodes 64\%. The most plausible reading is therefore representational, not
-spurious: RoBERTa consumes a contextual feature space the simplification
-attack cannot directly reach, while char-TF-IDF consumes exactly the surface
-encoding the attack erases.
+\paragraph{Interpreting RoBERTa's relative stability.}
+RoBERTa's Hard-bucket $F_1$ changes much less than char-TF-IDF's across
+three fine-tuning seeds. An independent SBERT analysis
+(\S\ref{sec:embedding_projection}) also shows that Human/LLM centroid
+distance erodes by 21\% across the same paraphrase rounds where char-TF-IDF
+$F_1$ erodes by 64\%. Both observations are consistent with contextual
+representations retaining class-separating information that surface
+$n$-grams lose. They do not, however, rule out dataset simplicity or
+topic-level dependence: the corpus uses a globally matched topic inventory,
+but the example-level split is not grouped by article title or generation
+topic. A grouped-by-topic, cross-generator evaluation is needed before
+claiming topic-independent neural robustness.
 
 % =============================================================================
 \section{Paraphraser Diversity}
 \label{sec:paraphraser_diversity}
 
-A natural worry is that the collapse is a property of Llama paraphrasing
-specifically (e.g.\ Llama-as-paraphraser may have a systematic style that
-Llama-as-generator is unusually vulnerable to). We rule this out by repeating
-the simplified-track experiment under two alternative paraphrasers from
-unrelated model families:
+To determine whether the collapse is specific to Llama paraphrasing
+or reflects a more general phenomenon, we repeat the simplified-track
+experiment under two alternative paraphrasers from unrelated model families:
 
 \begin{itemize}
 \item \textbf{Mistral-7B-Instruct} (Mistral AI). Same prompt, different LLM family.
@@ -482,7 +500,7 @@ multilingual MT system, not an LLM, with no instruction-tuning.
 
 Table~\ref{tab:paraphraser_comparison} (visualised in Fig.~\ref{fig:fig17})
 shows the Hard-tertile $F_1$ at P2 under each paraphraser. The qualitative
-pattern—char-TF-IDF collapses, word-TF-IDF degrades modestly—survives the
+pattern (char-TF-IDF collapses, word-TF-IDF degrades modestly) survives the
 change of paraphraser, although the absolute collapse magnitude is largest
 under Llama-as-paraphraser.
 
@@ -516,8 +534,7 @@ consistent in direction across paraphraser families.}
 \label{fig:fig17}
 \end{figure}
 
-That NLLB back-translation alone produces a meaningful Hard-bucket drop is
-particularly informative: NLLB has no instruction tuning, no preference learning,
+The fact that NLLB's back-translation alone yields a significant Hard-bucket reduction is particularly striking: NLLB has no instruction tuning, no preference learning,
 no LLM-style ``register.'' Its only effect is light lexical/syntactic
 substitution. That this is sufficient to drop char-TF-IDF Hard $F_1$ by
 \emph{0.44} tells us how surface-fragile the detector signal is.
@@ -540,9 +557,9 @@ bucket (\textbf{73\%}).
 Again, all 8 are LLM-as-human; zero human flips.
 \end{itemize}
 
-The detectors do not become \emph{confused}—they become \emph{permissive}:
-paraphrased LLM text drifts into the human region of feature space, while
-human text stays put. This is a pure recall failure, not a precision failure,
+The detectors do not become \emph{confused} but \emph{permissive}:
+paraphrased LLM text drifts into the human domain of feature space, while
+human text remains stationary. This is a pure recall failure, not a precision failure,
 and explains why aggregate accuracy can degrade severely while the false-positive
 rate looks ``fine'' on average.
 
@@ -598,11 +615,11 @@ P0 vs P2-simplified. The feature set rotates almost entirely.}
 
 \FloatBarrier
 \subsection{Feature survival}
-A direct way to test the ``surface-fragility'' hypothesis is to count
-how many of the detector's top-20 features (ranked by $|\beta|$ on the
-training set) survive into the paraphrased text. ``Survives'' means the
-$n$-gram still has a non-zero TF-IDF weight in the paraphrased version of the
-same paragraph (Table~\ref{tab:survival}, Fig.~\ref{fig:fig21}).
+The surface-fragility hypothesis predicts that the detector's most
+important features will be erased by paraphrasing. We test this by
+tracking how many of the top-20 features (ranked by $|\beta|$ on the
+training set) still carry a non-zero TF-IDF weight in the paraphrased
+version of the same paragraph. (Table~\ref{tab:survival}, Fig.~\ref{fig:fig21}).
 
 \begin{table}[htbp]
 \centering
@@ -630,7 +647,7 @@ human rows flip.}
 \end{figure}
 
 \FloatBarrier
-\subsection{Vocabulary homogenisation}
+\subsection{Vocabulary homogenization}
 Why do the features disappear? Simplified paraphrasing shrinks the mean word
 length for both human and LLM texts, collapsing them onto the same lexical
 register (Table~\ref{tab:wlen}, Fig.~\ref{fig:fig22}):
@@ -663,25 +680,26 @@ further, eliminating the formal-register gap.}
 \end{figure}
 
 We read this as a clean mechanistic story:
-\textbf{the char-TF-IDF detector exploits a formal-register gap between
-LLM and human writing at the character level; simplified paraphrasing erases
-that gap; the detector loses its cues; LLM texts in the Hard bucket cross the
-decision boundary into the human region.}
+char-TF-IDF
+exploits a formal-register gap between LLM and human writing at the
+character level. When simplified paraphrasing erases that gap, the
+detector loses its primary metric and Hard-bucket LLM texts drift across
+the decision boundary into the human domain.
 
 \FloatBarrier
 \subsection{A concrete flip example}
 \label{sec:concrete_flip}
 
-To make the mechanism tangible, Table~\ref{tab:concrete_example} shows one
-representative Hard-bucket flip case in full: an LLM-generated paragraph
-about botany that the char-TF-IDF detector identifies as LLM at P0
-(probability 0.858), correctly, then fails to identify at P2 (probability
-0.410), incorrectly. The two-round simplified paraphrase reduces mean word
+Table~\ref{tab:concrete_example} presents the mechanism with one
+representative Hard-bucket flip case: an LLM-generated botany paragraph
+that char-TF-IDF correctly identifies as LLM at P0 (probability 0.858)
+but fails to identify at P2 (probability 0.410). The two-round simplified paraphrase reduces mean word
 length from 6.28 to 4.81 characters (a 23\% drop) and replaces academic
-vocabulary—\emph{encompasses, disciplines, morphology, biochemistry,
-systematics, photosynthesis}—with everyday alternatives—\emph{looks at,
-make babies, tiny building blocks}. The semantic content is preserved
-but the character-$n$-gram signature is destroyed.
+vocabulary (\emph{encompasses, disciplines, morphology, biochemistry,
+systematics, photosynthesis}) with everyday alternatives (\emph{looks at,
+make babies, tiny building blocks}). The underlying meaning of the text is unchanged, but the
+character-$n$-gram patterns that carry the detector's discriminative
+signal are erased.
 
 \begin{table}[H]
 \centering
@@ -721,7 +739,7 @@ on is not.}
 \end{table}
 
 \FloatBarrier
-\subsection{The signal is preserved in embeddings — only surface features collapse}
+\subsection{Embedding separation persists as surface features collapse}
 \label{sec:embedding_projection}
 
 The flip example above suggests semantic content survives paraphrasing while
@@ -732,131 +750,95 @@ project the joint set into 2-D with UMAP (Fig.~\ref{fig:umap_hard}).
 
 In the original 768-D space, the cosine distance between Human and LLM
 centroids in the Hard bucket is $0.605$ at P0, $0.511$ at P1, and
-$0.479$ at P2 — a 21\% reduction.
+$0.479$ at P2, a 21\% reduction.
 Meanwhile, in the same examples, char-TF-IDF Hard $F_1$ drops 64\%
 (0.923 $\to$ 0.336) and RoBERTa Hard $F_1$ drops only 8\% (1.000 $\to$ 0.920).
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=0.95\linewidth]{fig23_umap_hard_bucket.png}
-\caption{UMAP projection of SBERT embeddings (Hard bucket, 12 Human / 22
-LLM). Class separability erodes only modestly across paraphrase rounds: the
-SBERT centroid cosine-distance shrinks by 21\%, far less than char-TF-IDF's
-64\% $F_1$ drop on the same examples. The signal char-TF-IDF loses is still
-present in embeddings — which is why RoBERTa-base remains robust on the same
-texts.}
+\caption{UMAP projection of SBERT embeddings (Hard bucket, 12 human / 22
+LLM). In the original embedding space, centroid cosine-distance shrinks by
+21\%, far less than char-TF-IDF's 64\% $F_1$ drop on the same examples.
+The 2-D projection is illustrative; quantitative distances are computed in
+the original 768-dimensional space.}
 \label{fig:umap_hard}
 \end{figure}
 
-This is the missing piece that ties \S\ref{sec:detector_family} to
-\S\ref{sec:mechanism}: \textbf{the simplified-paraphrase attack does not
-destroy the information needed to distinguish Human from LLM — it destroys
-only the specific surface-feature encoding that char-TF-IDF relies on}.
-Detectors with access to deeper representations (RoBERTa) keep most of their
-discriminative power; detectors restricted to character $n$-grams do not.
-
-% =============================================================================
-\section{Calibration Under Distribution Shift}
-\label{sec:calibration}
-
-Paraphrasing damages a second downstream quality beyond classifier $F_1$:
-\emph{confidence calibration}. A detector that is no longer reliably
-calibrated after distribution shift cannot be safely deployed with
-confidence thresholds, even when its underlying $F_1$ is above chance. We
-test whether validation-fit temperature scaling — the standard calibration
-patch — survives the shift induced by paraphrasing
-(Table~\ref{tab:calibration}, Fig.~\ref{fig:fig18}).
-
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabular}{lcccc}
-\toprule
-\textbf{Detector} & \textbf{$T_{\rm opt}$} & \textbf{ECE P0 (after $T$)} & \textbf{ECE P2-sim (after $T$)} & $\Delta$ \\
-\midrule
-word\_tfidf\_lr  & 0.18 & 0.32 & 0.36 & $+0.13$ \\
-char\_tfidf\_lr  & 0.16 & 0.36 & 0.40 & $+0.12$ \\
-roberta\_base    & --   & 0.38 & 0.37 & $-0.00$ \\
-\bottomrule
-\end{tabular}
-\caption{Temperature scaling fit on validation (TF-IDF only) and applied to
-test splits. $T_{\rm opt} \!\ll\! 1$ implies the TF-IDF detectors are
-\emph{overconfident}. Calibration is acceptable at P0 but degrades sharply at
-P2-simplified—the same place $F_1$ collapses. RoBERTa is poorly calibrated
-everywhere but its miscalibration is stable.}
-\label{tab:calibration}
-\end{table}
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.82\linewidth]{fig18_temperature_scaling.png}
-\caption{Reliability curves before and after temperature scaling.
-TF-IDF detectors are massively overconfident at P0; $T$-scaling fixes that;
-under paraphrasing the same $T$ now over-corrects.}
-\label{fig:fig18}
-\end{figure}
-
-The practical implication is that
-\emph{validation-fit temperature is not a substitute for retraining}
-under paraphrase-style distribution shift, even when the underlying
-classifier $F_1$ is still well above chance.
+Taken together, the embedding and detector results support a narrower
+claim: simplified paraphrasing removes much more of the representation used
+by character $n$-grams than it removes class-level separation in SBERT
+space. Because embedding separation can also reflect topic or generator
+effects, we do not treat it as proof that a semantic authorship signature
+has been identified.
 
 % =============================================================================
 \section{Discussion}
 
 \paragraph{Why does char-TF-IDF fail where RoBERTa does not?}
-Our results favour a clean explanation:
-RoBERTa's representations encode meaning, and meaning is precisely what the
-paraphraser prompts are instructed to preserve. Char-TF-IDF representations
-encode surface form, which is precisely what the simplified prompt is
-instructed to change. Word-TF-IDF sits in between. The detector-family
-asymmetry is therefore not a curiosity—it is a direct consequence of which
-aspects of text each family represents.
+Our results support a representational explanation. Character TF-IDF is
+restricted to local surface patterns, precisely the patterns changed by the
+simplification prompt. Contextual encoders can represent longer-range lexical
+and semantic regularities that the prompt attempts to preserve, while word
+TF-IDF sits between these extremes. Feature survival and vocabulary drift
+provide direct evidence for the surface side of this explanation; the
+RoBERTa result should be treated as comparative evidence, not proof of a
+particular invariant representation.
 
 \paragraph{Why is Mistral-7B's collapse milder than Llama's?}
 Under the simplified prompt, Mistral-7B produces a Hard-bucket char-TF-IDF
-$F_1$ of 0.647 vs.\ Llama's 0.336—a gap of 0.31. The most plausible
+$F_1$ of 0.647 vs.\ Llama's 0.336, a gap of 0.31. The most plausible
 explanation is \emph{prompt-following fidelity}: Llama-3.1-8B (an
 instruction-tuned model) adheres more aggressively to the ``simple
 vocabulary'' constraint, erasing the formal-register character signal more
-thoroughly than Mistral does. This suggests that as paraphraser instruction-following
-improves, the surface-feature collapse will worsen—making RoBERTa-class
-detectors increasingly necessary.
+thoroughly than Mistral does. We did not directly measure instruction
+following, so this remains a hypothesis. Controlled measurements of lexical
+simplification are needed before attributing the gap to model capability.
 
 \paragraph{What would be a robust feature?}
 If our reading is right, a robust detector must encode aspects of text that
-\emph{instruction-tuned LLMs cannot freely rewrite}. Embedding-space
-distances and discourse-level coherence patterns are plausible candidates.
-Surface character $n$-grams are not.
+are less sensitive to local rewriting. Embedding-space relations and
+discourse-level coherence are plausible candidates, but they require
+cross-topic and cross-generator validation. Surface character $n$-grams
+alone are insufficient in our simplified-paraphrase setting.
 
 \paragraph{Should detectors report Hard-bucket $F_1$?}
 We argue yes. Reporting aggregate $F_1$ on a test set whose Easy:Medium:Hard
 balance is unspecified is uninformative for downstream deployment. A simple,
 text-only stratification (e.g.\ readability tertile on P0 text) is essentially
-free and gives a much clearer picture of where a system breaks.
+free and gives a much clearer understanding of system failures.
 
 \paragraph{Limitations.}
-\textbf{(i) Scale.} Our test set is 100 paragraphs. We compensate with paired
-multi-seed bootstrap intervals and exhaustive paraphraser ablation, but
-larger test sets would tighten the CIs.
-\textbf{(ii) Generator scope.} Our LLM-side training data come from a single
-generator (Llama-3.1-8B). Cross-generator evaluation (e.g.\ training on
-Llama and testing on GPT-4 outputs) is left to future work.
-\textbf{(iii) Watermarking.} We do not study watermarked text. Watermark-based
-detectors may have different robustness profiles under
-paraphrase~\citep{krishna2023paraphrasing}.
+\textbf{(i) Fixed, imbalanced test set.} The test set contains only 100
+paragraphs (38 human, 62 LLM), and each tertile contains about 34 examples.
+The paired bootstrap measures uncertainty conditional on this test corpus;
+20 train/validation resplits measure training variance but do not replace a
+larger independent test set.
+\textbf{(ii) Topic grouping and domain.} Human and LLM examples draw from a
+globally matched Wikipedia-title inventory, but the example-level split is
+not grouped by title or topic. Related topics can therefore cross
+partitions, and findings may not transfer beyond encyclopedic prose.
+\textbf{(iii) Generator scope.} All LLM-origin P0 texts come from
+Llama-3.1-8B. Varying the paraphraser does not test whether detectors trained
+on Llama generalize to text generated by other model families.
+\textbf{(iv) Hardness proxies.} Readability, length, type-token ratio, and
+GPT-2 perplexity create detector-independent stress strata; they are not a
+complete theory of intrinsic example difficulty.
+\textbf{(v) Watermarking.} We do not study watermarked text, whose robustness
+profile may differ under paraphrase~\citep{krishna2023paraphrasing}.
 
 % =============================================================================
 \section{Conclusion}
 
-Robustness of LLM-text detection is heterogeneous, and the heterogeneity is
-predictable. The Hard tertile of a readability-stratified test set
-absorbs nearly all of the degradation under simplified paraphrasing.
+Robustness of LLM-text detection is heterogeneous in this benchmark. The
+largest degradation under simplified paraphrasing occurs in the Hard
+tertile of a pre-paraphrase readability stratification.
 The collapse reproduces across three paraphrasers from distinct families,
 is detector-family-specific (catastrophic for character $n$-grams, mild for
 transformer encoders), is asymmetric (LLM-as-human, not human-as-LLM),
-and is mechanistically explained by feature survival and vocabulary
-homogenisation in the Hard bucket.
+and is accompanied by low feature survival and vocabulary homogenization in
+the Hard bucket. These findings motivate larger grouped-by-topic and
+cross-generator tests of the same evaluation framework.
 
 We hope this work motivates two practical changes in robustness reporting:
 \emph{stratify by hardness}, and \emph{vary the paraphraser family}.
@@ -864,8 +846,8 @@ We hope this work motivates two practical changes in robustness reporting:
 % =============================================================================
 \section*{Reproducibility}
 All code, data splits, paraphrased corpora, model weights, evaluation CSVs,
-and figures used in this paper are released at
-\url{https://github.com/razon1494/Analysis-of-Human-vs.-LLM-Generated-Text}.
+and figures used in this paper are available in the
+\href{https://github.com/razon1494/Analysis-of-Human-vs.-LLM-Generated-Text}{project repository}.
 The repository includes per-experiment driver scripts under
 \texttt{src/experiments/} and a deterministic split file under
 \texttt{data/splits/}.
@@ -883,6 +865,13 @@ Gehrmann, S., Strobelt, H., \& Rush, A.~M. (2019).
 Guo, B., Zhang, X., Wang, Z., et~al.\ (2023).
 \newblock How Close is ChatGPT to Human Experts? Comparison Corpus, Evaluation, and Detection.
 \newblock \emph{arXiv:2301.07597}.
+
+\bibitem[Kincaid et~al.(1975)]{kincaid1975derivation}
+Kincaid, J.~P., Fishburne, R.~P., Rogers, R.~L., \& Chissom, B.~S. (1975).
+\newblock Derivation of New Readability Formulas (Automated Readability Index,
+Fog Count and Flesch Reading Ease Formula) for Navy Enlisted Personnel.
+\newblock Research Branch Report 8-75, Naval Technical Training Command,
+Millington, TN.
 
 \bibitem[Kirchenbauer et~al.(2023)]{kirchenbauer2023watermark}
 Kirchenbauer, J., Geiping, J., Wen, Y., et~al.\ (2023).
@@ -908,6 +897,14 @@ NLLB Team (2022).
 Rajpurkar, P., Jia, R., \& Liang, P. (2018).
 \newblock Know What You Don't Know: Unanswerable Questions for SQuAD.
 \newblock \emph{ACL}.
+
+\bibitem[Shahriar et~al.(2025)]{shahriar2025erosion}
+Shahriar, S., Ayoobi, N., \& Mukherjee, A. (2025).
+\newblock The Erosion of LLM Signatures: Can We Still Distinguish Human and
+LLM-Generated Scientific Ideas After Iterative Paraphrasing?
+\newblock In \emph{Proceedings of the International Conference on Recent
+Advances in Natural Language Processing (RANLP 2025)}, pages 1118--1126.
+\newblock \url{https://doi.org/10.26615/978-954-452-098-4-129}.
 
 \bibitem[Sadasivan et~al.(2023)]{sadasivan2023can}
 Sadasivan, V.~S., Kumar, A., Balasubramanian, S., et~al.\ (2023).
