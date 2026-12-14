@@ -300,10 +300,10 @@ All outputs are deterministic given the seed.
 ## Citation
 
 ```bibtex
-@article{rahman2026hardness,
+@unpublished{rahman2026hardness,
   title   = {Hardness-Aware Robustness of LLM-Text Detection Under Iterative Paraphrasing: A Mechanistic Analysis},
   author  = {Rahman, Mohammad Arifur},
-  journal = {arXiv preprint},
+  note    = {Manuscript under review},
   year    = {2026}
 }
 ```
